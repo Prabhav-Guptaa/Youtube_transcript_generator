@@ -1,0 +1,7 @@
+node_modules/
+dist/
+dist-extension/
+release/
+.env
+.review/
+*.log

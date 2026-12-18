@@ -1,0 +1,23 @@
+YouTube Transcript Studio for Windows
+
+1. Extract the entire ZIP.
+2. Open YouTube Transcript Studio.exe inside the extracted folder.
+3. Keep the launcher open while using Studio in your browser. Use Exit Studio
+   when you are finished.
+
+Requirements
+64-bit Windows 10 or 11, a default browser, and internet access. No separate
+Node.js or yt-dlp installation is required. On first run the launcher downloads
+those tools from their official releases and checks their SHA-256 checksums.
+They are cached under Local AppData in YouTube Transcript Studio\runtime.
+
+Studio uses localhost port 3000. Close any other process using that port before
+launching this copy. Keep the app folder alongside the EXE.
+
+This package retrieves captions directly from public YouTube videos that offer
+captions. The portable package uses no Apify fallback. Account features, when
+configured, connect to the publisher's Supabase project. Guest data and
+appearance preferences are stored in the browser used to open Studio.
+
+Share the entire ZIP so recipients receive both the launcher and the app files.
+This launcher is unsigned.
