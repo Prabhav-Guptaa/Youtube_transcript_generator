@@ -10,8 +10,23 @@ export {
   serialize,
 } from './shared/transcriptUtils.js'
 
-const { url, key } = await fetch('/api/config').then((r) => r.json())
-export const supabase = url && key ? createClient(url, key) : null
+let url
+let key
+async function loadAuthClient() {
+  try {
+    const response = await fetch('/api/config', { signal: AbortSignal.timeout(5000) })
+    if (!response.ok) return null
+    const config = await response.json()
+    if (!config?.url || !config?.key) return null
+    const client = createClient(config.url, config.key)
+    url = config.url
+    key = config.key
+    return client
+  } catch {
+    return null
+  }
+}
+export const supabase = await loadAuthClient()
 export function googleEnabled() {
   return fetch(url + '/auth/v1/settings', { headers: { apikey: key }, cache: 'no-store' })
     .then((r) => r.json())
