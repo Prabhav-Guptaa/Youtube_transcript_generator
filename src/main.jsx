@@ -361,12 +361,20 @@ function Workspace({ user, appearance }) {
     request.current = current
     go('progress')
     try {
+      const headers = { 'Content-Type': 'application/json' }
+      if (user && supabase) {
+        const { data } = await supabase.auth.getSession()
+        if (data.session) headers.Authorization = 'Bearer ' + data.session.access_token
+      }
       const response = await fetch('/api/transcript', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         signal: current.signal,
         body: JSON.stringify({ id, language }),
       })
+      if (!response.headers.get('content-type')?.includes('application/json')) {
+        throw Error('The transcript service is unavailable. Please try again later.')
+      }
       const body = await response.json()
       if (!response.ok) throw Error(body.error)
       if (current !== request.current) return

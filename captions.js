@@ -1,9 +1,7 @@
-import { execFile, spawn } from 'node:child_process'
-import { createInterface } from 'node:readline'
+import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { decode } from 'he'
 
-const actor = 'pintostudio/youtube-transcript-scraper'
 const exec = promisify(execFile)
 const videoUrl = (id) => 'https://www.youtube.com/watch?v=' + id
 
@@ -30,11 +28,12 @@ function segments(rows) {
 
 async function youtube(id, language, signal) {
   const desktopDownloader = process.env.STUDIO_DESKTOP_YTDLP
+  if (process.versions.electron && !desktopDownloader) throw new Error('Studio captions tool is unavailable')
   const { stdout } = await exec(
     desktopDownloader || 'yt-dlp',
     [
       '--ignore-config',
-      ...(desktopDownloader ? ['--js-runtimes', 'node:' + process.execPath] : []),
+      '--js-runtimes', 'node:' + process.execPath,
       '--no-cache-dir',
       '--no-playlist',
       '--no-warnings',
@@ -45,7 +44,13 @@ async function youtube(id, language, signal) {
       '--dump-single-json',
       videoUrl(id),
     ],
-    { signal, windowsHide: true, timeout: 30000, maxBuffer: 32 * 1024 * 1024 },
+    {
+      signal,
+      windowsHide: true,
+      timeout: 30000,
+      maxBuffer: 32 * 1024 * 1024,
+      ...(process.versions.electron && { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } }),
+    },
   )
   const info = JSON.parse(stdout)
   const manual = info.subtitles ?? {}
@@ -86,98 +91,20 @@ async function youtube(id, language, signal) {
   }
 }
 
-// The local Codex client holds OAuth. This bridge exposes only one fixed Actor.
-async function throughCodex(input, signal) {
-  const child = spawn('codex', ['app-server'], {
-    windowsHide: true,
-    stdio: ['pipe', 'pipe', 'ignore'],
-    signal,
-  })
-  const pending = new Map()
-  let next = 0
-  function fail(error) {
-    for (const item of pending.values()) item.reject(error)
-    pending.clear()
-  }
-  child.on('error', fail)
-  child.stdin.on('error', fail)
-  child.on('exit', () => fail(new Error('Codex disconnected')))
-  createInterface({ input: child.stdout }).on('line', (line) => {
-    let message
-    try {
-      message = JSON.parse(line)
-    } catch {
-      return
-    }
-    const request = pending.get(message.id)
-    if (!request || message.method) return
-    pending.delete(message.id)
-    if (message.error) request.reject(new Error(message.error.message))
-    else request.resolve(message.result)
-  })
-  function request(method, params) {
-    signal.throwIfAborted()
-    const id = ++next
-    return new Promise((resolve, reject) => {
-      pending.set(id, { resolve, reject })
-      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
-    })
-  }
-  try {
-    await request('initialize', {
-      clientInfo: { name: 'transcript_studio', version: '1.0' },
-      capabilities: { experimentalApi: true },
-    })
-    child.stdin.write('{"jsonrpc":"2.0","method":"initialized"}\n')
-    const { thread } = await request('thread/start', { ephemeral: true })
-    const result = await request('mcpServer/tool/call', {
-      threadId: thread.id,
-      server: 'apify',
-      tool: 'call-actor',
-      arguments: {
-        actor,
-        input,
-        callOptions: { maxTotalChargeUsd: 0.01, timeout: 45 },
-        waitSecs: 45,
-      },
-    })
-    if (result.isError) throw new Error('Apify rejected request')
-    const run = result.structuredContent ?? JSON.parse(result.content[0].text)
-    const dataset =
-      run.storage?.datasets?.default?.id ??
-      run.storages?.datasets?.default?.id ??
-      run.defaultDatasetId
-    if (!dataset || !/^[a-zA-Z0-9]+$/.test(dataset))
-      throw new Error('No dataset: ' + Object.keys(run).join(','))
-    const read = await request('mcpServer/tool/call', {
-      threadId: thread.id,
-      server: 'apify',
-      tool: 'get-dataset-items',
-      arguments: { datasetId: dataset, limit: 1 },
-    })
-    if (read.isError) throw new Error('Dataset unavailable')
-    const data = read.structuredContent ?? JSON.parse(read.content[0].text)
-    return Response.json(data.items)
-  } finally {
-    child.kill()
-  }
-}
-
 export async function apify(id, language, signal) {
   const input = { videoUrl: videoUrl(id) }
   if (language !== 'auto') input.targetLanguage = language
   const token = process.env.APIFY_TOKEN
-  const response = token
-    ? await fetch(
-        'https://api.apify.com/v2/acts/pintostudio~youtube-transcript-scraper/run-sync-get-dataset-items?maxTotalChargeUsd=0.01&timeout=45',
-        {
-          method: 'POST',
-          headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-          body: JSON.stringify(input),
-          signal,
-        },
-      )
-    : await throughCodex(input, signal)
+  if (!token) throw new Error('The caption provider is not configured')
+  const response = await fetch(
+    'https://api.apify.com/v2/acts/pintostudio~youtube-transcript-scraper/run-sync-get-dataset-items?maxTotalChargeUsd=0.01&timeout=45',
+    {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+      signal,
+    },
+  )
   if (!response.ok) throw new Error('Apify returned ' + response.status)
   const rows = await response.json()
   const lines = segments(rows[0]?.data ?? rows)
@@ -203,7 +130,7 @@ export async function transcript(id, language, signal) {
   } catch (error) {
     signal.throwIfAborted()
     console.warn('Direct captions unavailable:', error.message.split('\n')[0].slice(0, 90))
-    if (process.env.APIFY_DISABLED === 'true') throw error
+    if (process.env.APIFY_DISABLED === 'true' || !process.env.APIFY_TOKEN) throw error
     return apify(id, language, signal)
   }
 }
